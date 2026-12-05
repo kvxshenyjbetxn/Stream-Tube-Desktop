@@ -1,6 +1,6 @@
 //! Video surface + YouTube-style controls.
 use super::aspect;
-use super::controller::{KeyboardFeedback, Player, CAPTION_MARGIN};
+use super::controller::{KeyboardFeedback, Player, SleepTimer, CAPTION_MARGIN};
 use crate::i18n::{t as translate, tf};
 use crate::api::json::format_duration;
 use crate::api::services;
@@ -175,6 +175,7 @@ enum Menu {
     Main,
     Quality,
     Speed,
+    SleepTimer,
     Captions,
     Audio,
     Equalizer,
@@ -336,6 +337,15 @@ impl PlayerView {
 pub fn set_aspect_mode(value: &str, cx: &mut App) {
     store::update_settings(|s| s.aspect_mode = value.to_string());
     cx.refresh_windows();
+}
+
+/// The value shown next to "Sleep timer" in the menu: Off, minutes left, or End of video.
+fn sleep_label(timer: SleepTimer) -> String {
+    match timer {
+        SleepTimer::Off => translate("Off").to_string(),
+        SleepTimer::At(at, _) => tf!("{0} min", at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60).max(1)),
+        SleepTimer::EndOfVideo => translate("End of video").to_string(),
+    }
 }
 
 fn speed_label(s: f64) -> String {
@@ -2361,6 +2371,7 @@ impl PlayerView {
                     })
                     .child(row("m-c".into(), Some("captions"), translate("Subtitles/CC").into(), Some(caption), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Captions); cx.notify() })))
                     .child(row("m-s".into(), Some("gauge"), translate("Playback speed").into(), Some(speed_label(speed)), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Speed); cx.notify() })))
+                    .child(row("m-sl".into(), Some("moon"), translate("Sleep timer").into(), Some(sleep_label(pl.sleep_timer())), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::SleepTimer); cx.notify() })))
                     .child(row("m-q".into(), Some("sliders-horizontal"), translate("Quality").into(), Some(q), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Quality); cx.notify() })));
             }
             Menu::Quality => {
@@ -2408,6 +2419,28 @@ impl PlayerView {
                         .child(div().text_color(white()).text_sm().child(format!("{:.2}x", cur)))
                         .child(div().id("s-inc").px_3().py_1().rounded_md().bg(hsla(0., 0., 1., 0.15)).cursor_pointer().text_color(white()).child("+ 0.05").on_click(cx.listener(|t, _, _, cx| t.player.update(cx, |p, cx| { let s = p.speed; p.set_speed(s + 0.05); cx.notify() })))),
                 );
+            }
+            Menu::SleepTimer => {
+                let cur = pl.sleep_timer();
+                panel = panel.child(header("Sleep timer", Menu::Main, cx));
+                let options = [None, Some(10), Some(15), Some(20), Some(30), Some(45), Some(60)];
+                for minutes in options {
+                    let selected = match (cur, minutes) {
+                        (SleepTimer::Off, None) => true,
+                        (SleepTimer::At(_, chosen), Some(m)) => chosen == m,
+                        _ => false,
+                    };
+                    let label = minutes.map_or_else(|| translate("Off").to_string(), |m| tf!("{0} min", m));
+                    panel = panel.child(row(SharedString::from(format!("sl-{}", minutes.unwrap_or(0))), None, label, None, selected).on_click(cx.listener(move |t, _, _, cx| {
+                        t.menu = None;
+                        let timer = minutes.map_or(SleepTimer::Off, |m| SleepTimer::At(std::time::Instant::now() + std::time::Duration::from_secs(m * 60), m));
+                        t.player.update(cx, |p, cx| p.set_sleep_timer(timer, cx));
+                    })));
+                }
+                panel = panel.child(row("sl-end".into(), None, translate("End of video").into(), None, cur == SleepTimer::EndOfVideo).on_click(cx.listener(|t, _, _, cx| {
+                    t.menu = None;
+                    t.player.update(cx, |p, cx| p.set_sleep_timer(SleepTimer::EndOfVideo, cx));
+                })));
             }
             Menu::Captions => {
                 let cur = pl.caption;
