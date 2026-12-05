@@ -24,6 +24,8 @@ struct IdleState {
     guard: Option<InhibitorGuard>,
     #[cfg(target_os = "linux")]
     failed: bool,
+    #[cfg(target_os = "macos")]
+    assertion: Option<u32>,
 }
 
 /// App-global playback inhibition state.
@@ -109,8 +111,76 @@ fn raw_surface(window: &Window) -> Option<RawSurface> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn apply(_: &mut IdleState) {}
+
+/// Holds an IOKit "no display sleep" power assertion while a video plays.
+#[cfg(target_os = "macos")]
+fn apply(s: &mut IdleState) {
+    use std::ffi::{CString, c_char, c_void};
+
+    type CFStringRef = *const c_void;
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const K_IOPM_ASSERTION_LEVEL_ON: u32 = 255;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const c_char,
+            encoding: u32,
+        ) -> CFStringRef;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOPMAssertionCreateWithName(
+            assertion_type: CFStringRef,
+            level: u32,
+            name: CFStringRef,
+            id: *mut u32,
+        ) -> i32;
+        fn IOPMAssertionRelease(id: u32) -> i32;
+    }
+
+    if !s.playing {
+        if let Some(id) = s.assertion.take() {
+            unsafe { IOPMAssertionRelease(id) };
+        }
+        return;
+    }
+    if s.assertion.is_some() {
+        return;
+    }
+    let (Ok(kind), Ok(reason)) = (
+        CString::new("NoDisplaySleepAssertion"),
+        CString::new("Stream Tube video playback"),
+    ) else {
+        return;
+    };
+    unsafe {
+        let kind = CFStringCreateWithCString(std::ptr::null(), kind.as_ptr(), K_CF_STRING_ENCODING_UTF8);
+        let reason =
+            CFStringCreateWithCString(std::ptr::null(), reason.as_ptr(), K_CF_STRING_ENCODING_UTF8);
+        if !kind.is_null() && !reason.is_null() {
+            let mut id = 0u32;
+            let rc = IOPMAssertionCreateWithName(kind, K_IOPM_ASSERTION_LEVEL_ON, reason, &mut id);
+            if rc == 0 {
+                s.assertion = Some(id);
+            } else {
+                eprintln!("streamtube: idle inhibit unavailable: IOReturn {rc:#x}");
+            }
+        }
+        if !kind.is_null() {
+            CFRelease(kind);
+        }
+        if !reason.is_null() {
+            CFRelease(reason);
+        }
+    }
+}
 
 #[cfg(target_os = "linux")]
 fn apply(s: &mut IdleState) {
