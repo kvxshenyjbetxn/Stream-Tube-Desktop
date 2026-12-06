@@ -917,5 +917,9 @@
   "Quit": "Çıx",
   "Return to player": "Pleyerə qayıt",
   "Subtitles/closed captions unavailable": "Altyazılar mövcud deyil",
-  "Video hidden. Manage in Settings → Content filters": "Video gizlədildi. Ayarlar → Məzmun filtrləri bölməsində idarə edin"
+  "Video hidden. Manage in Settings → Content filters": "Video gizlədildi. Ayarlar → Məzmun filtrləri bölməsində idarə edin",
+  "Sleep timer": "Yuxu taymeri",
+  "End of video": "Videonun sonu",
+  "{0} min": "{0} dəq",
+  "Sleep timer: playback paused": "Yuxu taymeri: oxutma dayandırıldı"
 }

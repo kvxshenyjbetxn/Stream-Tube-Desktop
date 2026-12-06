@@ -917,5 +917,9 @@
   "Quit": "Выйти",
   "Return to player": "Вернуться к проигрывателю",
   "Subtitles/closed captions unavailable": "Субтитры недоступны",
-  "Video hidden. Manage in Settings → Content filters": "Видео скрыто. Управлять можно в разделе «Настройки → Фильтры контента»"
+  "Video hidden. Manage in Settings → Content filters": "Видео скрыто. Управлять можно в разделе «Настройки → Фильтры контента»",
+  "Sleep timer": "Таймер сна",
+  "End of video": "Конец видео",
+  "{0} min": "{0} мин",
+  "Sleep timer: playback paused": "Таймер сна: воспроизведение приостановлено"
 }

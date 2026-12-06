@@ -917,5 +917,9 @@
   "Quit": "退出",
   "Return to player": "返回播放器",
   "Subtitles/closed captions unavailable": "字幕不可用",
-  "Video hidden. Manage in Settings → Content filters": "视频已隐藏。可在“设置 → 内容过滤”中管理"
+  "Video hidden. Manage in Settings → Content filters": "视频已隐藏。可在“设置 → 内容过滤”中管理",
+  "Sleep timer": "睡眠定时器",
+  "End of video": "视频结束时",
+  "{0} min": "{0} 分钟",
+  "Sleep timer: playback paused": "睡眠定时器：已暂停播放"
 }

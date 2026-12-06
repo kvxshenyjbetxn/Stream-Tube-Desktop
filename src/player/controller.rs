@@ -82,6 +82,16 @@ const BACK_CACHE_SIZE: &str = "12MiB";
 /// The caption margin (mpv's 720-line scale) while the controls are hidden.
 pub const CAPTION_MARGIN: u32 = 40;
 
+/// Stops playback later, like the sleep timer on youtube.com. Lives for the session.
+#[derive(Clone, Copy, PartialEq)]
+pub enum SleepTimer {
+    Off,
+    /// pause at this moment, paused or not; also the minutes it was set for
+    At(Instant, u64),
+    /// stay on the video that ends instead of going on to the next one
+    EndOfVideo,
+}
+
 pub struct Player {
     /// where captions sit above the bottom edge (see [`Player::set_caption_margin`])
     caption_margin: std::cell::Cell<u32>,
@@ -115,6 +125,9 @@ pub struct Player {
     pub speed: f64,
     keyboard_feedback: Option<(KeyboardFeedback, Task<()>)>,
     pub eof: bool,
+    sleep_timer: SleepTimer,
+    /// wakes at the deadline of a timed `sleep_timer`; dropping it cancels the wait
+    sleep_task: Option<Task<()>>,
     pub frame: Option<VideoImage>,
     old_frames: Vec<Arc<RenderImage>>,
     pub video_size: (f64, f64),
@@ -267,6 +280,8 @@ impl Player {
             boost: None,
             keyboard_feedback: None,
             eof: false,
+            sleep_timer: SleepTimer::Off,
+            sleep_task: None,
             frame: None,
             old_frames: Vec::new(),
             video_size: (16.0, 9.0),
@@ -758,6 +773,21 @@ impl Player {
             self.time = position;
             self.error = Some("Playback stopped before the end of the video.".into());
             self.save_progress(true);
+            return;
+        }
+        if self.sleep_timer == SleepTimer::EndOfVideo {
+            // the sleep timer wants this to be the last video: no loop, no next, no autoplay
+            self.eof = true;
+            self.time = position;
+            self.finish_playback_history();
+            self.sleep_timer = SleepTimer::Off;
+            self.sleep_task = None;
+            if !self.paused {
+                self.set_paused(true, cx);
+            }
+            toast(cx, translate("Sleep timer: playback paused"));
+            self.sync_idle(cx);
+            cx.notify();
             return;
         }
         self.eof = true;
@@ -1714,6 +1744,34 @@ impl Player {
         }
         let p = !self.paused;
         self.set_paused(p, cx);
+    }
+
+    pub fn sleep_timer(&self) -> SleepTimer {
+        self.sleep_timer
+    }
+
+    /// Starts, replaces or (with `Off`) cancels the sleep timer.
+    pub fn set_sleep_timer(&mut self, timer: SleepTimer, cx: &mut Context<Self>) {
+        self.sleep_timer = timer;
+        self.sleep_task = match timer {
+            SleepTimer::At(deadline, _) => Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(deadline.saturating_duration_since(Instant::now())).await;
+                let _ = this.update(cx, |player, cx| {
+                    if !matches!(player.sleep_timer, SleepTimer::At(d, _) if d == deadline) {
+                        return;
+                    }
+                    player.sleep_timer = SleepTimer::Off;
+                    player.sleep_task = None;
+                    if !player.paused {
+                        player.set_paused(true, cx);
+                    }
+                    toast(cx, translate("Sleep timer: playback paused"));
+                    cx.notify();
+                });
+            })),
+            _ => None,
+        };
+        cx.notify();
     }
 
     pub fn set_paused(&mut self, p: bool, cx: &mut App) {

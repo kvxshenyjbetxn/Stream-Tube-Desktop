@@ -917,5 +917,9 @@
   "Quit": "Çık",
   "Return to player": "Oynatıcıya dön",
   "Subtitles/closed captions unavailable": "Altyazı kullanılamıyor",
-  "Video hidden. Manage in Settings → Content filters": "Video gizlendi. Ayarlar → İçerik filtreleri bölümünden yönetin"
+  "Video hidden. Manage in Settings → Content filters": "Video gizlendi. Ayarlar → İçerik filtreleri bölümünden yönetin",
+  "Sleep timer": "Uyku zamanlayıcısı",
+  "End of video": "Videonun sonu",
+  "{0} min": "{0} dk",
+  "Sleep timer: playback paused": "Uyku zamanlayıcısı: oynatma duraklatıldı"
 }

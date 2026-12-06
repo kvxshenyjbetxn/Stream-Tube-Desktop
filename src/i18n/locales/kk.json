@@ -917,5 +917,9 @@
   "Quit": "Шығу",
   "Return to player": "Ойнатқышқа оралу",
   "Subtitles/closed captions unavailable": "Субтитрлер қолжетімсіз",
-  "Video hidden. Manage in Settings → Content filters": "Бейне жасырылды. Баптаулар → Мазмұн сүзгілері бөлімінде басқарыңыз"
+  "Video hidden. Manage in Settings → Content filters": "Бейне жасырылды. Баптаулар → Мазмұн сүзгілері бөлімінде басқарыңыз",
+  "Sleep timer": "Ұйқы таймері",
+  "End of video": "Бейне соңы",
+  "{0} min": "{0} мин",
+  "Sleep timer: playback paused": "Ұйқы таймері: ойнату кідіртілді"
 }

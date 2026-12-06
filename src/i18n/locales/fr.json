@@ -917,5 +917,9 @@
   "Quit": "Quitter",
   "Return to player": "Revenir au lecteur",
   "Subtitles/closed captions unavailable": "Sous-titres non disponibles",
-  "Video hidden. Manage in Settings → Content filters": "Vidéo masquée. Gérez-la dans Paramètres → Filtres de contenu"
+  "Video hidden. Manage in Settings → Content filters": "Vidéo masquée. Gérez-la dans Paramètres → Filtres de contenu",
+  "Sleep timer": "Minuteur de mise en veille",
+  "End of video": "Fin de la vidéo",
+  "{0} min": "{0} min",
+  "Sleep timer: playback paused": "Minuteur de mise en veille : lecture en pause"
 }
