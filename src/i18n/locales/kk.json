@@ -790,6 +790,7 @@
   "Could not start the video engine (libmpv): {0}": "Видео тетігі (libmpv) жегілмеді: {0}",
   "libmpv-2.dll is missing. Extract the entire Windows ZIP before opening streamtube.exe, or use the Windows installer.": "libmpv-2.dll файлы табылмады. streamtube.exe файлын ашпас бұрын Windows ZIP архивін толық шығарыңыз немесе Windows орнатқышын пайдаланыңыз.",
   "Playback error: {0}": "Ойнату қатесі ({0})",
+  "Playback stalled. Use the reload button to try again.": "Ойнату тоқтап қалды. Қайталап көру үшін қайта жүктеу түймесін пайдаланыңыз.",
   "Vote failed: {0}": "Санат: {0}",
   "Skipped {0}": "«{0}» өткізіліп жіберілді",
   "Could not play this video: {0}": "Бұл бейнені ойнату мүмкін емес: {0}",

@@ -145,7 +145,28 @@ pub struct Player {
     live_rejoins: u32,
     streams_fetched_at: Option<Instant>,
     paused_since: Option<Instant>,
-    stale_recovery_tried: bool,
+    /// a stream fetch of this player is running (the stall monitor waits for it)
+    stream_fetch_in_flight: bool,
+    /// the stall monitor ticker was started
+    monitor_started: bool,
+    /// recovery attempts since playback last made real progress
+    stall_recoveries: u32,
+    /// the position when the last recovery started, to see real progress
+    recovery_from: f64,
+    /// the last recovery could not even fetch the streams (network still down)
+    recovery_fetch_failed: bool,
+    /// consecutive monitor ticks with a spinner and no movement of `time`
+    stall_ticks: u32,
+    stall_time: f64,
+    /// monitor ticks the current stream fetch has been running
+    fetch_ticks: u32,
+    last_tick_wall: Option<std::time::SystemTime>,
+    /// monitor ticks until the reload after waking from sleep
+    resume_countdown: Option<u32>,
+    /// the pipeline is dead (sleep, long pause): reload instead of unpausing
+    reload_on_unpause: bool,
+    /// rendered frame count at restore from minimize and monitor ticks left to see a new one
+    restore_check: Option<(u64, u32)>,
     frame_progress: Option<FrameProgress>,
     hold_picture: Option<u64>,
     playback_timing: Option<(&'static str, Instant)>,
@@ -188,6 +209,23 @@ pub(crate) fn set_active_player(player: Entity<Player>, cx: &mut App) {
 pub(crate) fn tab_players(cx: &App) -> Vec<Entity<Player>> {
     cx.global::<PlayerHandle>().tabs.iter().filter_map(WeakEntity::upgrade).collect()
 }
+
+/// Stall monitor period.
+const MONITOR_TICK: Duration = Duration::from_secs(2);
+/// Monitor ticks of a stall before recovery attempt n (0-based): 10, 20, 30, 45, 60 s.
+const STALL_RECOVERY_TICKS: [u32; 5] = [5, 10, 15, 23, 30];
+/// A first load on a slow network may take this many ticks (30 s) before it counts as stalled.
+const LOADING_STALL_TICKS: u32 = 15;
+/// Ticks without a new picture after restoring the window before the video is reloaded (8 s).
+const RESTORE_CHECK_TICKS: u32 = 4;
+/// A gap this long between two ticks means the PC slept.
+const SLEEP_GAP: Duration = Duration::from_secs(20);
+/// Ticks to wait after waking before reloading, so the network can come back (about 3 s).
+const RESUME_RELOAD_TICKS: u32 = 2;
+/// A stream fetch still running after this many ticks (90 s) is treated as hung.
+const FETCH_HANG_TICKS: u32 = 45;
+/// A pause this long has killed the stream connections.
+const LONG_PAUSE: Duration = Duration::from_secs(10 * 60);
 
 /// How many videos back "previous" can go.
 const PLAYED_BEFORE_LIMIT: usize = 50;
@@ -355,7 +393,18 @@ impl Player {
             live_rejoins: 0,
             streams_fetched_at: None,
             paused_since: None,
-            stale_recovery_tried: false,
+            stream_fetch_in_flight: false,
+            monitor_started: false,
+            stall_recoveries: 0,
+            recovery_from: 0.0,
+            recovery_fetch_failed: false,
+            stall_ticks: 0,
+            stall_time: 0.0,
+            fetch_ticks: 0,
+            last_tick_wall: None,
+            resume_countdown: None,
+            reload_on_unpause: false,
+            restore_check: None,
             frame_progress: None,
             hold_picture: None,
             playback_timing: None,
@@ -423,6 +472,18 @@ impl Player {
             if self.window_hidden {
                 self.window_hidden = false;
                 self.update_video_output(cx);
+                // the video was off for a while: mpv has to refetch it, and that can hang
+                if let Some(mpv) = &self.mpv {
+                    if self.video.is_some() && self.video_visible() && !self.audio_only && !self.paused
+                        && !self.eof && !self.loading && self.error.is_none()
+                        // a cover picture presents no new frames by design
+                        && !["current-tracks/video/image", "current-tracks/video/albumart"]
+                            .iter()
+                            .any(|p| mpv.get_string(p).as_deref() == Some("yes"))
+                    {
+                        self.restore_check = Some((mpv.presented_frames(), RESTORE_CHECK_TICKS));
+                    }
+                }
             }
             return;
         }
@@ -579,6 +640,7 @@ impl Player {
                     }
                 })
                 .detach();
+                self.start_monitor(cx);
                 Some(m)
             }
             Err(e) => {
@@ -679,7 +741,6 @@ impl Player {
             }
             MpvEvent::PlaybackRestart => {
                 self.frame_progress = None;
-                self.stale_recovery_tried = false;
                 if !self.loading && !self.buffering && self.error.is_none() && self.streams.is_some() {
                     if let Some((action, started)) = self.playback_timing.take() {
                         eprintln!("[player] {action} to playback restart: {} ms", started.elapsed().as_millis());
@@ -694,7 +755,7 @@ impl Player {
                     if self.video.is_some() {
                         if self.loading && !self.fallback_tried {
                             self.fallback_to_ytdlp(cx);
-                        } else if !self.loading && !self.stale_recovery_tried && self.time > 0.5 {
+                        } else if !self.loading && self.time > 0.5 && self.stall_recoveries < STALL_RECOVERY_TICKS.len() as u32 {
                             self.recover_stale_streams(cx);
                         } else {
                             self.loading = false;
@@ -742,12 +803,11 @@ impl Player {
                         if b {
                             self.frame_progress = None;
                             self.set_playback_ready(false, cx);
-                            if !self.loading && !self.stale_recovery_tried {
-                                if self.streams_expired() {
-                                    self.recover_stale_streams(cx);
-                                } else {
-                                    self.schedule_buffering_watchdog(cx);
-                                }
+                            // other stalls are left to the stall monitor
+                            if !self.loading && !self.stream_fetch_in_flight && self.streams_expired()
+                                && self.stall_recoveries < STALL_RECOVERY_TICKS.len() as u32
+                            {
+                                self.recover_stale_streams(cx);
                             }
                         }
                     }
@@ -1013,7 +1073,7 @@ impl Player {
     /// without an EndFile event. Compare rendered pictures with the media clock.
     fn recover_stalled_picture(&mut self, cx: &mut Context<Self>) -> bool {
         let (Some(mpv), Some(info)) = (&self.mpv, &self.streams) else { return false };
-        if !self.video_visible() || self.audio_only || self.loading || self.paused || self.buffering || self.seeking || self.eof || self.error.is_some()
+        if !self.video_visible() || self.audio_only || self.restore_check.is_some() || self.loading || self.paused || self.buffering || self.seeking || self.eof || self.error.is_some()
             || info.is_live || (!info.hls_only && info.video.is_empty() && info.muxed.is_empty())
             || (self.duration > 0.0 && self.duration - self.time < 2.0)
         {
@@ -1218,7 +1278,12 @@ impl Player {
         self.live_rejoins = 0;
         self.streams_fetched_at = None;
         self.paused_since = None;
-        self.stale_recovery_tried = false;
+        self.stall_recoveries = 0;
+        self.recovery_fetch_failed = false;
+        self.stall_ticks = 0;
+        self.resume_countdown = None;
+        self.reload_on_unpause = false;
+        self.restore_check = None;
         self.recovering_picture = false;
         self.frame_progress = None;
         let serial = self.load_serial;
@@ -1289,6 +1354,7 @@ impl Player {
             })
             .detach();
         }
+        self.stream_fetch_in_flight = true;
         cx.spawn(async move |this, cx| {
             let streams_id = id.clone();
             let res = blocking(move || streams::get_streams(&streams_id)).await;
@@ -1304,6 +1370,7 @@ impl Player {
                 if p.load_serial != serial {
                     return;
                 }
+                p.stream_fetch_in_flight = false;
                 match res {
                     Ok(info) => {
                         let info = Arc::new(info);
@@ -1403,6 +1470,7 @@ impl Player {
         let serial = self.load_serial;
         let resume = (self.duration > 0.0 && self.duration - self.time > 20.0).then_some(self.time);
         self.loading = true;
+        self.stream_fetch_in_flight = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = blocking(move || streams::get_streams(&id)).await;
@@ -1410,6 +1478,7 @@ impl Player {
                 if p.load_serial != serial {
                     return;
                 }
+                p.stream_fetch_in_flight = false;
                 match res {
                     Ok(info) if info.is_live && info.hls_url.is_some() => {
                         p.streams = Some(Arc::new(info));
@@ -1438,12 +1507,14 @@ impl Player {
         streams::invalidate(&id);
         let serial = self.load_serial;
         let resume = (self.time > 1.0).then_some(self.time);
+        self.stream_fetch_in_flight = true;
         cx.spawn(async move |this, cx| {
             let res = blocking(move || streams::ytdlp_streams(&id)).await;
             let _ = this.update(cx, |p, cx| {
                 if p.load_serial != serial {
                     return;
                 }
+                p.stream_fetch_in_flight = false;
                 match res {
                     Ok(info) => {
                         if p.storyboard.is_none() {
@@ -1880,10 +1951,24 @@ impl Player {
                 self.seek_to(position);
             }
         }
+        if !p && !self.eof && self.paused_since.is_some_and(|t| t.elapsed() >= LONG_PAUSE) {
+            self.reload_on_unpause = true;
+        }
+        let reload = !p && self.reload_on_unpause && self.mpv.is_some() && self.video.is_some() && !self.loading;
+        if !p && !reload {
+            self.reload_on_unpause = false;
+        }
         if let Some(m) = &self.mpv {
-            m.set_flag("pause", p);
+            // the connections died while paused: unpausing the old pipeline would only
+            // hang, so the stall monitor reloads at this position instead (next tick)
+            if !reload {
+                m.set_flag("pause", p);
+            }
         }
         self.update_paused(p);
+        if reload {
+            self.buffering = true;
+        }
         self.sync_idle(cx);
     }
 
@@ -2152,33 +2237,164 @@ impl Player {
             || info.muxed.first().is_some_and(|f| url_expired(&f.url))
     }
 
-    fn schedule_buffering_watchdog(&self, cx: &mut Context<Self>) {
-        let serial = self.load_serial;
-        let at_time = self.time;
-        let long_pause = self.paused_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(10 * 60));
-        let delay = if long_pause { Duration::from_secs(6) } else { Duration::from_secs(14) };
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |p, cx| {
-                if p.load_serial == serial
-                    && p.buffering
-                    && !p.paused
-                    && !p.loading
-                    && !p.stale_recovery_tried
-                    && (p.time - at_time).abs() < 0.25
-                {
-                    p.recover_stale_streams(cx);
-                }
-            });
+    /// Reloads the current video from the current position with fresh streams
+    /// (the reload button and "Troubleshoot playback issue").
+    pub fn reload_current(&mut self, cx: &mut Context<Self>) {
+        let Some(v) = self.video.clone() else { return };
+        streams::invalidate(&v.id);
+        let time = (!self.is_live() && self.time > 1.0).then_some(self.time);
+        self.play(v, time, cx);
+        crate::ui::toast(cx, translate("Reloading the video"));
+    }
+
+    /// Starts the long-lived stall monitor, once (see `monitor_tick`).
+    fn start_monitor(&mut self, cx: &mut Context<Self>) {
+        if self.monitor_started {
+            return;
+        }
+        self.monitor_started = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(MONITOR_TICK).await;
+            if this.update(cx, |p, cx| p.monitor_tick(cx)).is_err() {
+                break;
+            }
         })
         .detach();
     }
 
+    /// Runs every `MONITOR_TICK`. Counts ticks, not wall time, so a sleeping PC
+    /// doesn't pass for a long stall; the wall clock only detects the sleep itself.
+    fn monitor_tick(&mut self, cx: &mut Context<Self>) {
+        let now = std::time::SystemTime::now();
+        let slept = self
+            .last_tick_wall
+            .replace(now)
+            .and_then(|prev| now.duration_since(prev).ok())
+            .filter(|gap| *gap >= SLEEP_GAP);
+        let active = self.mpv.is_some() && self.video.is_some() && self.error.is_none() && !self.eof;
+        if !active {
+            self.stall_ticks = 0;
+            self.resume_countdown = None;
+            self.restore_check = None;
+            return;
+        }
+        if let Some(gap) = slept {
+            eprintln!("[player] resumed from sleep after {} s at {:.1}s", gap.as_secs(), self.time);
+            self.stall_ticks = 0;
+            self.restore_check = None;
+            if self.paused {
+                self.reload_on_unpause = true;
+            } else {
+                self.stall_recoveries = 0;
+                self.resume_countdown = Some(RESUME_RELOAD_TICKS);
+            }
+            return;
+        }
+        self.fetch_ticks = if self.stream_fetch_in_flight { self.fetch_ticks + 1 } else { 0 };
+        // a fetch that never returns must not block recovery forever
+        let in_flight = self.stream_fetch_in_flight && self.fetch_ticks < FETCH_HANG_TICKS;
+        // the user unpaused a dead pipeline (see `set_paused`)
+        if self.reload_on_unpause && !self.paused {
+            self.reload_on_unpause = false;
+            if in_flight {
+                if let Some(m) = &self.mpv {
+                    m.set_flag("pause", false);
+                }
+            } else {
+                self.stall_recoveries = 0;
+                self.recover_stale_streams(cx);
+            }
+            return;
+        }
+        if let Some(left) = self.resume_countdown {
+            if self.paused {
+                self.resume_countdown = None;
+            } else if left > 1 {
+                self.resume_countdown = Some(left - 1);
+                return;
+            } else {
+                self.resume_countdown = None;
+                if !in_flight {
+                    self.recover_stale_streams(cx);
+                }
+                return;
+            }
+        }
+        if let (Some((frames, left)), Some(mpv)) = (self.restore_check, &self.mpv) {
+            if self.paused || self.audio_only || self.loading || !self.video_visible() || mpv.presented_frames() != frames {
+                self.restore_check = None;
+            } else if left > 1 {
+                self.restore_check = Some((frames, left - 1));
+            } else {
+                self.restore_check = None;
+                eprintln!("[player] no picture after restoring the window");
+                if !in_flight {
+                    self.recover_stale_streams(cx);
+                }
+                return;
+            }
+        }
+        let spinner = self.buffering || self.seeking || self.loading;
+        if self.stall_recoveries > 0 && !spinner && !self.paused && self.time - self.recovery_from >= 2.0 {
+            self.stall_recoveries = 0;
+            self.recovery_fetch_failed = false;
+        }
+        if self.time < self.recovery_from {
+            self.recovery_from = self.time;
+        }
+        if self.paused || !spinner || (self.time - self.stall_time).abs() >= 0.25 {
+            self.stall_ticks = 0;
+            self.stall_time = self.time;
+            return;
+        }
+        if in_flight {
+            return;
+        }
+        self.stall_ticks += 1;
+        let attempts = self.stall_recoveries as usize;
+        let mut need = STALL_RECOVERY_TICKS[attempts.min(STALL_RECOVERY_TICKS.len() - 1)];
+        if self.loading && !self.recovery_fetch_failed {
+            need = need.max(LOADING_STALL_TICKS);
+        }
+        if self.stall_ticks < need {
+            return;
+        }
+        if attempts >= STALL_RECOVERY_TICKS.len() {
+            self.give_up_stalled(cx);
+        } else {
+            self.recover_stale_streams(cx);
+        }
+    }
+
+    /// The recovery budget is spent: stop the spinner and show the error.
+    fn give_up_stalled(&mut self, cx: &mut Context<Self>) {
+        eprintln!("[player] playback stalled at {:.1}s, giving up", self.time);
+        self.stall_ticks = 0;
+        self.loading = false;
+        self.buffering = false;
+        self.seeking = false;
+        self.error = Some(translate("Playback stalled. Use the reload button to try again.").into());
+        self.set_playback_ready(false, cx);
+        self.sync_idle(cx);
+        cx.notify();
+    }
+
     /// Refreshes stream URLs and reloads at the current position when playback
-    /// stalls after a long pause or an expired googlevideo URL (#448).
+    /// stalls after a long pause or an expired googlevideo URL (#448). Each call
+    /// uses one attempt of the stall budget; a failed fetch keeps the spinner so
+    /// the stall monitor tries again while attempts remain.
     fn recover_stale_streams(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.video.as_ref().map(|v| v.id.clone()) else { return };
-        self.stale_recovery_tried = true;
+        self.stall_recoveries += 1;
+        self.fetch_ticks = 0;
+        self.recovery_from = self.time;
+        self.recovery_fetch_failed = false;
+        self.stall_ticks = 0;
+        self.stall_time = self.time;
+        eprintln!(
+            "[player] stall recovery attempt {} at {:.1}s (buffering={}, seeking={}, loading={})",
+            self.stall_recoveries, self.time, self.buffering, self.seeking, self.loading
+        );
         let is_live = self.streams.as_ref().is_some_and(|s| s.is_live);
         let resume = if is_live {
             (self.duration > 0.0 && self.duration - self.time > 20.0).then_some(self.time)
@@ -2189,6 +2405,7 @@ impl Player {
         streams::invalidate(&id);
         self.loading = true;
         self.buffering = false;
+        self.stream_fetch_in_flight = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = blocking(move || streams::get_streams(&id)).await;
@@ -2196,11 +2413,19 @@ impl Player {
                 if p.load_serial != serial {
                     return;
                 }
+                p.stream_fetch_in_flight = false;
                 match res {
                     Ok(info) => {
                         p.streams = Some(Arc::new(info));
                         p.streams_fetched_at = Some(Instant::now());
                         p.load_current(resume, false, cx);
+                    }
+                    Err(e) if p.stall_recoveries < STALL_RECOVERY_TICKS.len() as u32 => {
+                        // the network may still be coming back: keep the spinner, the
+                        // stall monitor tries again
+                        eprintln!("[player] stall recovery could not fetch the streams: {e}");
+                        p.stall_ticks = 0;
+                        p.recovery_fetch_failed = true;
                     }
                     Err(e) => {
                         p.loading = false;
@@ -2345,6 +2570,10 @@ impl Player {
         self.save_progress(true);
         self.finish_playback_history();
         self.load_serial += 1;
+        self.stream_fetch_in_flight = false;
+        self.resume_countdown = None;
+        self.reload_on_unpause = false;
+        self.restore_check = None;
         if let Some(m) = &self.mpv {
             let _ = m.command(&["stop"]);
         }

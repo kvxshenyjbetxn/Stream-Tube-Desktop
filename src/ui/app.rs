@@ -2592,8 +2592,16 @@ impl AppView {
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.set_global(OpenMenu(None));
         if let Route::Watch { id, playlist, .. } = self.route.clone() {
-            let t = player(cx).read(cx).time;
-            self.route = Route::Watch { id, playlist, start: Some(t) };
+            let playing = player(cx).read(cx).video.as_ref().is_some_and(|v| v.id == id);
+            let start = if playing {
+                // reload the stream itself: it resumes from the current position, so the
+                // rebuilt page must not seek or restart the player again
+                player(cx).update(cx, |p, cx| p.reload_current(cx));
+                None
+            } else {
+                Some(player(cx).read(cx).time)
+            };
+            self.route = Route::Watch { id, playlist, start };
         }
         self.page = build_page(&self.route, window, cx);
         cx.notify();

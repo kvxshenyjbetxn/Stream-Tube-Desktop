@@ -790,6 +790,7 @@
   "Could not start the video engine (libmpv): {0}": "无法启动视频引擎(libmpv ) : {0}",
   "libmpv-2.dll is missing. Extract the entire Windows ZIP before opening streamtube.exe, or use the Windows installer.": "找不到 libmpv-2.dll。请完整解压 Windows ZIP 文件后再打开 streamtube.exe，或使用 Windows 安装程序。",
   "Playback error: {0}": "播放错误（{0}）",
+  "Playback stalled. Use the reload button to try again.": "播放已卡住。请使用重新加载按钮重试。",
   "Vote failed: {0}": "投票失败: {0}",
   "Skipped {0}": "已跳过“{0}”",
   "Could not play this video: {0}": "无法播放此视频: {0}",

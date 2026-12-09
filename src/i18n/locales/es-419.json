@@ -785,6 +785,7 @@
   "Could not start the video engine (libmpv): {0}": "No se pudo iniciar el motor de video (libmpv): {0}",
   "libmpv-2.dll is missing. Extract the entire Windows ZIP before opening streamtube.exe, or use the Windows installer.": "Falta libmpv-2.dll. Extrae todo el ZIP de Windows antes de abrir streamtube.exe o usa el instalador de Windows.",
   "Playback error: {0}": "Error de reproducción: {0}",
+  "Playback stalled. Use the reload button to try again.": "La reproducción se detuvo. Usa el botón de recargar para intentarlo de nuevo.",
   "Vote failed: {0}": "Error al votar: {0}",
   "Skipped {0}": "Omitido {0}",
   "Could not play this video: {0}": "No se pudo reproducir este video: {0}",

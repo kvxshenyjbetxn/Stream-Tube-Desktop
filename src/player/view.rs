@@ -1410,14 +1410,7 @@ fn context_items(player: &Entity<Player>, pip: bool, cx: &App) -> Vec<crate::ui:
         // fetch the streams again and carry on from the same moment
         let player = player.clone();
         items.push(MenuItem::new("circle-question-mark", translate("Troubleshoot playback issue"), move |_, cx| {
-            player.update(cx, |p, cx| {
-                if let Some(v) = p.video.clone() {
-                    crate::api::streams::invalidate(&v.id);
-                    let time = (!live && p.time > 1.0).then_some(p.time);
-                    p.play(v, time, cx);
-                    crate::ui::toast(cx, translate("Reloading the video"));
-                }
-            })
+            player.update(cx, |p, cx| p.reload_current(cx))
         }));
     }
     {

@@ -785,6 +785,7 @@
   "Could not start the video engine (libmpv): {0}": "Không khởi động được bộ máy video (libmpv): {0}",
   "libmpv-2.dll is missing. Extract the entire Windows ZIP before opening streamtube.exe, or use the Windows installer.": "Thiếu libmpv-2.dll. Hãy giải nén toàn bộ tệp ZIP cho Windows trước khi mở streamtube.exe, hoặc dùng trình cài đặt cho Windows.",
   "Playback error: {0}": "Lỗi phát: {0}",
+  "Playback stalled. Use the reload button to try again.": "Quá trình phát bị treo. Hãy dùng nút tải lại để thử lại.",
   "Vote failed: {0}": "Bình chọn thất bại: {0}",
   "Skipped {0}": "Đã bỏ qua {0}",
   "Could not play this video: {0}": "Không phát được video này: {0}",
